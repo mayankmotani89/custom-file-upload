@@ -1,0 +1,701 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Custom File Upload - Phase 1: Foundation (S3, DynamoDB, SQS, IAM)'
+
+# ============================================================
+# OUTPUTS / EXPORTS used by all downstream stacks
+# ============================================================
+Outputs:
+  StagingBucketName:
+    Value: !Ref StagingBucket
+    Export:
+      Name: !Sub '${AWS::StackName}-StagingBucketName'
+
+  QuarantineBucketName:
+    Value: !Ref QuarantineBucket
+    Export:
+      Name: !Sub '${AWS::StackName}-QuarantineBucketName'
+
+  CleanBucketName:
+    Value: !Ref CleanBucket
+    Export:
+      Name: !Sub '${AWS::StackName}-CleanBucketName'
+
+  SalesforceBucketName:
+    Value: !Ref SalesforceBucket
+    Export:
+      Name: !Sub '${AWS::StackName}-SalesforceBucketName'
+
+  AuditBucketName:
+    Value: !Ref AuditBucket
+    Export:
+      Name: !Sub '${AWS::StackName}-AuditBucketName'
+
+  FrontendBucketName:
+    Value: !Ref FrontendBucket
+    Export:
+      Name: !Sub '${AWS::StackName}-FrontendBucketName'
+
+  FrontendBucketWebsiteURL:
+    Value: !GetAtt FrontendBucket.WebsiteURL
+    Export:
+      Name: !Sub '${AWS::StackName}-FrontendBucketWebsiteURL'
+
+  FrontendBucketArn:
+    Value: !GetAtt FrontendBucket.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-FrontendBucketArn'
+
+  FrontendBucketRegionalDomainName:
+    Value: !GetAtt FrontendBucket.RegionalDomainName
+    Export:
+      Name: !Sub '${AWS::StackName}-FrontendBucketRegionalDomainName'
+
+  ArtifactsBucketName:
+    Value: !Ref ArtifactsBucket
+    Export:
+      Name: !Sub '${AWS::StackName}-ArtifactsBucketName'
+
+  FilesTableName:
+    Value: !Ref FilesTable
+    Export:
+      Name: !Sub '${AWS::StackName}-FilesTableName'
+
+  FilesTableArn:
+    Value: !GetAtt FilesTable.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-FilesTableArn'
+
+  FilesTableStreamArn:
+    Value: !GetAtt FilesTable.StreamArn
+    Export:
+      Name: !Sub '${AWS::StackName}-FilesTableStreamArn'
+
+  CleanQueueArn:
+    Value: !GetAtt CleanQueue.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-CleanQueueArn'
+
+  CleanQueueUrl:
+    Value: !Ref CleanQueue
+    Export:
+      Name: !Sub '${AWS::StackName}-CleanQueueUrl'
+
+  QuarantineQueueArn:
+    Value: !GetAtt QuarantineQueue.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-QuarantineQueueArn'
+
+  QuarantineQueueUrl:
+    Value: !Ref QuarantineQueue
+    Export:
+      Name: !Sub '${AWS::StackName}-QuarantineQueueUrl'
+
+  SalesforceQueueArn:
+    Value: !GetAtt SalesforceQueue.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-SalesforceQueueArn'
+
+  SalesforceQueueUrl:
+    Value: !Ref SalesforceQueue
+    Export:
+      Name: !Sub '${AWS::StackName}-SalesforceQueueUrl'
+
+  LambdaPresignRoleArn:
+    Value: !GetAtt LambdaPresignRole.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-LambdaPresignRoleArn'
+
+  LambdaFileRouterRoleArn:
+    Value: !GetAtt LambdaFileRouterRole.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-LambdaFileRouterRoleArn'
+
+  LambdaStatusRoleArn:
+    Value: !GetAtt LambdaStatusRole.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-LambdaStatusRoleArn'
+
+  LambdaAuditRoleArn:
+    Value: !GetAtt LambdaAuditRole.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-LambdaAuditRoleArn'
+
+  EcsTaskRunnerRoleArn:
+    Value: !GetAtt EcsTaskRunnerRole.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-EcsTaskRunnerRoleArn'
+
+  EcsSalesforceUploaderRoleArn:
+    Value: !GetAtt EcsSalesforceUploaderRole.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-EcsSalesforceUploaderRoleArn'
+
+  EcsExecutionRoleArn:
+    Value: !GetAtt EcsExecutionRole.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-EcsExecutionRoleArn'
+
+Resources:
+
+  # ============================================================
+  # SQS DEAD-LETTER QUEUES
+  # Created first so main queues can reference them.
+  # ============================================================
+
+  CleanQueueDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: custom-file-upload-clean-dlq
+      MessageRetentionPeriod: 1209600  # 14 days
+      SqsManagedSseEnabled: true
+
+  QuarantineQueueDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: custom-file-upload-quarantine-dlq
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  SalesforceQueueDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: custom-file-upload-salesforce-dlq
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  # ============================================================
+  # SQS MAIN QUEUES
+  # ============================================================
+
+  CleanQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: custom-file-upload-clean-queue
+      VisibilityTimeout: 300       # 5 min — allows Fargate tasks time to process
+      MessageRetentionPeriod: 1209600
+      ReceiveMessageWaitTimeSeconds: 20  # long-polling default
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt CleanQueueDLQ.Arn
+        maxReceiveCount: 3
+
+  QuarantineQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: custom-file-upload-quarantine-queue
+      VisibilityTimeout: 300
+      MessageRetentionPeriod: 1209600
+      ReceiveMessageWaitTimeSeconds: 20
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt QuarantineQueueDLQ.Arn
+        maxReceiveCount: 3
+
+  SalesforceQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: custom-file-upload-salesforce-queue
+      VisibilityTimeout: 300
+      MessageRetentionPeriod: 1209600
+      ReceiveMessageWaitTimeSeconds: 20
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt SalesforceQueueDLQ.Arn
+        maxReceiveCount: 3
+
+  # ============================================================
+  # SQS QUEUE POLICIES
+  # Allow respective S3 buckets to send messages.
+  # Must exist before S3 bucket notification is created (enforced
+  # via DependsOn on the S3 bucket resources below).
+  # ============================================================
+
+  CleanQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref CleanQueue
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowS3CleanBucketToSendMessage
+            Effect: Allow
+            Principal:
+              Service: s3.amazonaws.com
+            Action: sqs:SendMessage
+            Resource: !GetAtt CleanQueue.Arn
+            Condition:
+              ArnLike:
+                aws:SourceArn: !Sub 'arn:aws:s3:::custom-file-upload-clean-${AWS::AccountId}'
+              StringEquals:
+                aws:SourceAccount: !Ref 'AWS::AccountId'
+
+  QuarantineQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref QuarantineQueue
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowS3QuarantineBucketToSendMessage
+            Effect: Allow
+            Principal:
+              Service: s3.amazonaws.com
+            Action: sqs:SendMessage
+            Resource: !GetAtt QuarantineQueue.Arn
+            Condition:
+              ArnLike:
+                aws:SourceArn: !Sub 'arn:aws:s3:::custom-file-upload-quarantine-${AWS::AccountId}'
+              StringEquals:
+                aws:SourceAccount: !Ref 'AWS::AccountId'
+
+  # ============================================================
+  # S3 BUCKETS
+  # ============================================================
+
+  # Staging bucket: initial upload target via pre-signed URL
+  StagingBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'custom-file-upload-staging-${AWS::AccountId}'
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      CorsConfiguration:
+        CorsRules:
+          - AllowedHeaders:
+              - '*'
+            AllowedMethods:
+              - PUT
+            AllowedOrigins:
+              - '*'
+            ExposedHeaders:
+              - ETag
+            MaxAge: 3000
+      LifecycleConfiguration:
+        Rules:
+          - Id: CleanUpIncompleteUploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
+          # Note: direct object Expiration rules are blocked by org SCP.
+          # Staging files are deleted explicitly by the file-router Lambda after routing.
+
+  # Quarantine bucket: files flagged as malicious
+  QuarantineBucket:
+    Type: AWS::S3::Bucket
+    DependsOn:
+      - QuarantineQueuePolicy
+    Properties:
+      BucketName: !Sub 'custom-file-upload-quarantine-${AWS::AccountId}'
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+      NotificationConfiguration:
+        QueueConfigurations:
+          - Event: 's3:ObjectCreated:*'
+            Queue: !GetAtt QuarantineQueue.Arn
+
+  # Clean bucket: files that passed safety check
+  CleanBucket:
+    Type: AWS::S3::Bucket
+    DependsOn:
+      - CleanQueuePolicy
+    Properties:
+      BucketName: !Sub 'custom-file-upload-clean-${AWS::AccountId}'
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+      NotificationConfiguration:
+        QueueConfigurations:
+          - Event: 's3:ObjectCreated:*'
+            Queue: !GetAtt CleanQueue.Arn
+
+  # Mock Salesforce bucket: simulates Salesforce file storage
+  SalesforceBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'custom-file-upload-salesforce-${AWS::AccountId}'
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+
+  # Audit bucket: event-driven logs from DynamoDB Streams
+  AuditBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'custom-file-upload-audit-${AWS::AccountId}'
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: CleanupIncompleteUploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
+          # Note: S3 Expiration rules are blocked by org SCP in this account.
+          # For production: add a NoncurrentVersionExpiration rule or use S3 Intelligent-Tiering.
+
+  # Frontend bucket: private, served via CloudFront with OAC
+  FrontendBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'custom-file-upload-frontend-${AWS::AccountId}'
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      WebsiteConfiguration:
+        IndexDocument: index.html
+        ErrorDocument: index.html
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+  # Note: FrontendBucketPolicy is created by 03-frontend.yaml (CloudFront OAC policy)
+
+  # Artifacts bucket: Lambda deployment packages (ZIPs)
+  ArtifactsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'custom-file-upload-artifacts-${AWS::AccountId}'
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireOldArtifacts
+            Status: Enabled
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 30
+
+  # ============================================================
+  # DYNAMODB TABLE
+  # ============================================================
+
+  FilesTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain  # preserve data if stack is accidentally deleted
+    Properties:
+      TableName: custom-file-upload-files
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      StreamSpecification:
+        StreamViewType: NEW_AND_OLD_IMAGES
+      AttributeDefinitions:
+        - AttributeName: fileId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: fileId
+          KeyType: HASH
+      Tags:
+        - Key: Project
+          Value: custom-file-upload
+
+  # ============================================================
+  # IAM ROLES
+  # One role per Lambda function / ECS service — least privilege.
+  # ============================================================
+
+  # --- Lambda: Presign (generates pre-signed upload URL) ---
+  LambdaPresignRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: custom-file-upload-lambda-presign-role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: PresignPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: S3PresignUpload
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub 'arn:aws:s3:::custom-file-upload-staging-${AWS::AccountId}/*'
+              - Sid: DynamoDBWriteRecord
+                Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !GetAtt FilesTable.Arn
+              - Sid: CloudWatchLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/custom-file-upload-presign:*'
+
+  # --- Lambda: Status (returns file status for polling + presigned download URL) ---
+  LambdaStatusRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: custom-file-upload-lambda-status-role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: StatusPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: DynamoDBReadRecord
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !GetAtt FilesTable.Arn
+              - Sid: S3PresignCleanDownload
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub 'arn:aws:s3:::custom-file-upload-clean-${AWS::AccountId}/*'
+              - Sid: CloudWatchLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/custom-file-upload-status:*'
+
+  # --- Lambda: File Router (moves files staging → quarantine/clean) ---
+  LambdaFileRouterRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: custom-file-upload-lambda-file-router-role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: FileRouterPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: S3ReadDeleteStaging
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:DeleteObject
+                Resource: !Sub 'arn:aws:s3:::custom-file-upload-staging-${AWS::AccountId}/*'
+              - Sid: S3WriteQuarantine
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub 'arn:aws:s3:::custom-file-upload-quarantine-${AWS::AccountId}/*'
+              - Sid: S3WriteClean
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub 'arn:aws:s3:::custom-file-upload-clean-${AWS::AccountId}/*'
+              - Sid: DynamoDBUpdateRecord
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt FilesTable.Arn
+              - Sid: CloudWatchLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/custom-file-upload-file-router:*'
+
+  # --- Lambda: Audit Logger (DynamoDB Streams → S3 audit) ---
+  LambdaAuditRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: custom-file-upload-lambda-audit-role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: AuditPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: DynamoDBStreams
+                Effect: Allow
+                Action:
+                  - dynamodb:GetRecords
+                  - dynamodb:GetShardIterator
+                  - dynamodb:DescribeStream
+                  - dynamodb:ListStreams
+                Resource:
+                  - !GetAtt FilesTable.StreamArn
+                  - !GetAtt FilesTable.Arn
+              - Sid: S3WriteAudit
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub 'arn:aws:s3:::custom-file-upload-audit-${AWS::AccountId}/*'
+              - Sid: CloudWatchLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/custom-file-upload-audit-logger:*'
+
+  # --- ECS Task Execution Role (shared by both Fargate services) ---
+  # Used by ECS agent to pull images and write CloudWatch logs.
+  EcsExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: custom-file-upload-ecs-execution-role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+
+  # --- ECS Task Role: Task Runner (clean + quarantine SQS → DynamoDB + salesforce SQS) ---
+  EcsTaskRunnerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: custom-file-upload-ecs-task-runner-role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: TaskRunnerPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: SQSReadCleanQueue
+                Effect: Allow
+                Action:
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:GetQueueAttributes
+                Resource: !GetAtt CleanQueue.Arn
+              - Sid: SQSReadQuarantineQueue
+                Effect: Allow
+                Action:
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:GetQueueAttributes
+                Resource: !GetAtt QuarantineQueue.Arn
+              - Sid: SQSSendSalesforceQueue
+                Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt SalesforceQueue.Arn
+              - Sid: DynamoDBUpdateRecord
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt FilesTable.Arn
+              - Sid: CloudWatchLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/ecs/custom-file-upload-task-runner:*'
+
+  # --- ECS Task Role: Salesforce Uploader (salesforce SQS → clean S3 → mock-SF S3 → DynamoDB) ---
+  EcsSalesforceUploaderRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: custom-file-upload-ecs-salesforce-uploader-role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: SalesforceUploaderPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: SQSReadSalesforceQueue
+                Effect: Allow
+                Action:
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:GetQueueAttributes
+                Resource: !GetAtt SalesforceQueue.Arn
+              - Sid: S3ReadCleanBucket
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub 'arn:aws:s3:::custom-file-upload-clean-${AWS::AccountId}/*'
+              - Sid: S3WriteSalesforceBucket
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub 'arn:aws:s3:::custom-file-upload-salesforce-${AWS::AccountId}/*'
+              - Sid: DynamoDBUpdateRecord
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt FilesTable.Arn
+              - Sid: CloudWatchLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/ecs/custom-file-upload-salesforce-uploader:*'

@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Secure File Upload</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>Secure File Upload</h1>
+      <p class="subtitle">Files are scanned for threats before delivery to Salesforce.</p>
+    </header>
+
+    <main>
+      <!-- Upload Form -->
+      <section class="upload-section" id="uploadSection">
+        <div class="drop-zone" id="dropZone">
+          <div class="drop-zone-icon">&#8679;</div>
+          <p class="drop-zone-text">Drag &amp; drop a file here</p>
+          <p class="drop-zone-subtext">or</p>
+          <label class="btn btn-secondary" for="fileInput">Choose File</label>
+          <input type="file" id="fileInput" hidden>
+        </div>
+
+        <div class="file-info" id="fileInfo" hidden>
+          <span class="file-name" id="fileName"></span>
+          <span class="file-size" id="fileSize"></span>
+        </div>
+
+        <button class="btn btn-primary" id="uploadBtn" disabled>Upload File</button>
+      </section>
+
+      <!-- Progress Bar (shown during S3 upload) -->
+      <section class="progress-section" id="progressSection" hidden>
+        <p class="progress-label">Uploading to secure storage...</p>
+        <div class="progress-bar-track">
+          <div class="progress-bar-fill" id="progressFill"></div>
+        </div>
+        <span class="progress-pct" id="progressPct">0%</span>
+      </section>
+
+      <!-- Status Panel (shown after upload) -->
+      <section class="status-section" id="statusSection" hidden>
+        <h2>File Status</h2>
+        <div class="status-card">
+          <div class="status-row">
+            <span class="status-label">File</span>
+            <span class="status-value" id="statusFileName">-</span>
+          </div>
+          <div class="status-row">
+            <span class="status-label">File ID</span>
+            <span class="status-value mono" id="statusFileId">-</span>
+          </div>
+          <div class="status-row">
+            <span class="status-label">Status</span>
+            <span class="status-badge" id="statusBadge">-</span>
+          </div>
+          <div class="status-row">
+            <span class="status-label">Last updated</span>
+            <span class="status-value" id="statusUpdatedAt">-</span>
+          </div>
+          <div class="status-row error-row" id="errorRow" hidden>
+            <span class="status-label">Error</span>
+            <span class="status-value error-text" id="statusError">-</span>
+          </div>
+          <div class="status-row" id="downloadRow" hidden>
+            <span class="status-label">Download</span>
+            <a id="downloadLink" href="#" target="_blank" class="download-link">Download from clean storage</a>
+          </div>
+        </div>
+
+        <!-- Status timeline for debugging -->
+        <div class="timeline" id="timeline"></div>
+
+        <button class="btn btn-secondary" id="resetBtn">Upload Another File</button>
+      </section>
+
+      <!-- Error Banner -->
+      <div class="error-banner" id="errorBanner" hidden>
+        <span id="errorMessage"></span>
+      </div>
+    </main>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+{
+  "name": "custom-file-upload-lambda-audit-logger",
+  "version": "1.0.0",
+  "description": "Lambda: write DynamoDB Stream events to S3 audit bucket",
+  "type": "module",
+  "main": "index.mjs"
+}

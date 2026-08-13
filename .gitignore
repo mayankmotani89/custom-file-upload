@@ -1,0 +1,21 @@
+# Runtime config (contains account IDs and resource names — not secrets, but environment-specific)
+scripts/config.env
+scripts/config.ps1
+
+# Node.js
+node_modules/
+*.zip
+
+# Docker build cache
+.dockerignore
+
+# OS artifacts
+.DS_Store
+Thumbs.db
+
+# Editor artifacts
+.vscode/
+.idea/
+
+# Temp files from deploy scripts
+/tmp/custom-file-upload-*.zip

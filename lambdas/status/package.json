@@ -1,0 +1,7 @@
+{
+  "name": "custom-file-upload-lambda-status",
+  "version": "1.0.0",
+  "description": "Lambda: return file status from DynamoDB for frontend polling",
+  "type": "module",
+  "main": "index.mjs"
+}

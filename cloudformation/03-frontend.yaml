@@ -1,0 +1,109 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Custom File Upload - Phase 3: CloudFront distribution with OAI for private S3 frontend bucket'
+
+Parameters:
+  FoundationStackName:
+    Type: String
+    Default: custom-file-upload-foundation
+
+Outputs:
+  CloudFrontDistributionId:
+    Value: !Ref FrontendDistribution
+    Export:
+      Name: !Sub '${AWS::StackName}-DistributionId'
+
+  CloudFrontDomainName:
+    Value: !GetAtt FrontendDistribution.DomainName
+    Export:
+      Name: !Sub '${AWS::StackName}-DomainName'
+
+  CloudFrontURL:
+    Value: !Sub 'https://${FrontendDistribution.DomainName}'
+    Export:
+      Name: !Sub '${AWS::StackName}-URL'
+
+Resources:
+
+  # ============================================================
+  # ORIGIN ACCESS IDENTITY (OAI)
+  # Classic CloudFront mechanism to access a private S3 bucket.
+  # (OAC/AWS::CloudFront::CloudFrontOriginAccessControl is not
+  #  available in this account — using OAI instead.)
+  # ============================================================
+  FrontendOAI:
+    Type: AWS::CloudFront::CloudFrontOriginAccessIdentity
+    Properties:
+      CloudFrontOriginAccessIdentityConfig:
+        Comment: custom-file-upload-frontend-oai
+
+  # ============================================================
+  # BUCKET POLICY
+  # Allows only this CloudFront OAI (canonical user) to call
+  # s3:GetObject. Replaces the previous public-read policy from
+  # the foundation stack.
+  # ============================================================
+  FrontendBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !ImportValue
+        Fn::Sub: '${FoundationStackName}-FrontendBucketName'
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowCloudFrontOAI
+            Effect: Allow
+            Principal:
+              CanonicalUser: !GetAtt FrontendOAI.S3CanonicalUserId
+            Action: s3:GetObject
+            Resource: !Sub
+              - '${BucketArn}/*'
+              - BucketArn: !ImportValue
+                  Fn::Sub: '${FoundationStackName}-FrontendBucketArn'
+
+  # ============================================================
+  # CLOUDFRONT DISTRIBUTION
+  # Private S3 origin via OAI.
+  # Redirects HTTP to HTTPS. Uses CloudFront default certificate
+  # (*.cloudfront.net) with TLS 1.2+ enforced.
+  # ============================================================
+  FrontendDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: custom-file-upload frontend
+        DefaultRootObject: index.html
+        HttpVersion: http2and3
+        IPV6Enabled: true
+        PriceClass: PriceClass_All
+        Origins:
+          - Id: S3Origin
+            DomainName: !ImportValue
+              Fn::Sub: '${FoundationStackName}-FrontendBucketRegionalDomainName'
+            S3OriginConfig:
+              OriginAccessIdentity: !Sub 'origin-access-identity/cloudfront/${FrontendOAI}'
+        DefaultCacheBehavior:
+          TargetOriginId: S3Origin
+          ViewerProtocolPolicy: redirect-to-https
+          # CachingDisabled — ensures fresh content during development.
+          # For production switch to CachingOptimized (658327ea-...) and
+          # run CloudFront invalidations on each deploy.
+          CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+          AllowedMethods:
+            - GET
+            - HEAD
+          Compress: true
+        CustomErrorResponses:
+          # Private S3 returns 403 (not 404) for missing keys.
+          # Map both to index.html so the single-page app works correctly.
+          - ErrorCode: 403
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+            ErrorCachingMinTTL: 0
+          - ErrorCode: 404
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+            ErrorCachingMinTTL: 0
+        ViewerCertificate:
+          CloudFrontDefaultCertificate: true
+          MinimumProtocolVersion: TLSv1.2_2021

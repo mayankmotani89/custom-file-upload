@@ -1,0 +1,154 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Custom File Upload - Phase 4: File Router Lambda + S3 staging trigger'
+
+Parameters:
+  FoundationStackName:
+    Type: String
+    Default: custom-file-upload-foundation
+  FileRouterLambdaS3Key:
+    Type: String
+
+Resources:
+
+  FileRouterFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: custom-file-upload-file-router
+      Runtime: nodejs22.x
+      Handler: index.handler
+      Role: !ImportValue
+        Fn::Sub: '${FoundationStackName}-LambdaFileRouterRoleArn'
+      Code:
+        S3Bucket: !ImportValue
+          Fn::Sub: '${FoundationStackName}-ArtifactsBucketName'
+        S3Key: !Ref FileRouterLambdaS3Key
+      Timeout: 60
+      MemorySize: 256
+      Environment:
+        Variables:
+          STAGING_BUCKET: !ImportValue
+            Fn::Sub: '${FoundationStackName}-StagingBucketName'
+          QUARANTINE_BUCKET: !ImportValue
+            Fn::Sub: '${FoundationStackName}-QuarantineBucketName'
+          CLEAN_BUCKET: !ImportValue
+            Fn::Sub: '${FoundationStackName}-CleanBucketName'
+          FILES_TABLE: !ImportValue
+            Fn::Sub: '${FoundationStackName}-FilesTableName'
+
+  # Allow S3 to invoke this Lambda
+  FileRouterFunctionPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref FileRouterFunction
+      Action: lambda:InvokeFunction
+      Principal: s3.amazonaws.com
+      SourceArn: !Sub
+        - 'arn:aws:s3:::${BucketName}'
+        - BucketName: !ImportValue
+            Fn::Sub: '${FoundationStackName}-StagingBucketName'
+      SourceAccount: !Ref 'AWS::AccountId'
+
+  # Custom resource to configure S3 bucket notifications (CloudFormation cannot
+  # update a bucket's notification config if the bucket already exists in another stack).
+  # We use a Lambda-backed custom resource to add the notification after Phase 1.
+  NotificationConfigurer:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: custom-file-upload-notification-configurer
+      Runtime: nodejs22.x
+      Handler: index.handler
+      Role: !GetAtt NotificationConfigurerRole.Arn
+      Timeout: 60
+      MemorySize: 128
+      Code:
+        # ZipFile creates index.js (CommonJS) — use require() not import
+        ZipFile: |
+          const { S3Client, PutBucketNotificationConfigurationCommand } = require('@aws-sdk/client-s3');
+          const s3 = new S3Client({});
+
+          exports.handler = async (event) => {
+            const { RequestType, ResourceProperties, PhysicalResourceId } = event;
+            const { BucketName, LambdaArn } = ResourceProperties;
+            const physicalId = PhysicalResourceId || `${BucketName}-notification`;
+
+            if (RequestType === 'Delete') {
+              await s3.send(new PutBucketNotificationConfigurationCommand({
+                Bucket: BucketName,
+                NotificationConfiguration: {},
+              }));
+              return sendResponse(event, 'SUCCESS', physicalId);
+            }
+
+            await s3.send(new PutBucketNotificationConfigurationCommand({
+              Bucket: BucketName,
+              NotificationConfiguration: {
+                LambdaFunctionConfigurations: [{
+                  Events: ['s3:ObjectCreated:*'],
+                  LambdaFunctionArn: LambdaArn,
+                }],
+              },
+            }));
+
+            return sendResponse(event, 'SUCCESS', physicalId);
+          };
+
+          async function sendResponse(event, status, physicalId) {
+            const body = JSON.stringify({
+              Status: status,
+              Reason: '',
+              PhysicalResourceId: physicalId,
+              StackId: event.StackId,
+              RequestId: event.RequestId,
+              LogicalResourceId: event.LogicalResourceId,
+              Data: {},
+            });
+            const response = await fetch(event.ResponseURL, {
+              method: 'PUT',
+              headers: { 'Content-Type': '', 'Content-Length': String(Buffer.byteLength(body)) },
+              body,
+            });
+            if (!response.ok) throw new Error(`CFN response failed: ${response.status}`);
+          }
+
+  NotificationConfigurerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: custom-file-upload-notification-configurer-role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: NotificationConfigurerPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:PutBucketNotification
+                  - s3:GetBucketNotification
+                Resource: !Sub
+                  - 'arn:aws:s3:::${BucketName}'
+                  - BucketName: !ImportValue
+                      Fn::Sub: '${FoundationStackName}-StagingBucketName'
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/custom-file-upload-notification-configurer:*'
+
+  # Attach S3 → Lambda notification via custom resource
+  StagingBucketNotification:
+    Type: AWS::CloudFormation::CustomResource
+    DependsOn:
+      - FileRouterFunctionPermission
+      - NotificationConfigurer
+    Properties:
+      ServiceToken: !GetAtt NotificationConfigurer.Arn
+      BucketName: !ImportValue
+        Fn::Sub: '${FoundationStackName}-StagingBucketName'
+      LambdaArn: !GetAtt FileRouterFunction.Arn

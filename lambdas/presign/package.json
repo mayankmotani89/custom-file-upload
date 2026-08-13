@@ -1,0 +1,7 @@
+{
+  "name": "custom-file-upload-lambda-presign",
+  "version": "1.0.0",
+  "description": "Lambda: generate pre-signed S3 upload URL and create DynamoDB record",
+  "type": "module",
+  "main": "index.mjs"
+}

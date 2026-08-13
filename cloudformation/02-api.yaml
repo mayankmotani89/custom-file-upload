@@ -1,0 +1,289 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Custom File Upload - Phase 2: Lambda Functions (presign, status) + API Gateway'
+
+Parameters:
+  FoundationStackName:
+    Type: String
+    Default: custom-file-upload-foundation
+  PresignLambdaS3Key:
+    Type: String
+  StatusLambdaS3Key:
+    Type: String
+
+Outputs:
+  ApiUrl:
+    Value: !Sub 'https://${RestApi}.execute-api.${AWS::Region}.amazonaws.com/prod'
+    Export:
+      Name: !Sub '${AWS::StackName}-ApiUrl'
+
+  RestApiId:
+    Value: !Ref RestApi
+    Export:
+      Name: !Sub '${AWS::StackName}-RestApiId'
+
+  ApiKeyId:
+    Value: !Ref ApiKey
+    Export:
+      Name: !Sub '${AWS::StackName}-ApiKeyId'
+
+Resources:
+
+  # ============================================================
+  # LAMBDA FUNCTIONS
+  # ============================================================
+
+  PresignFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: custom-file-upload-presign
+      Runtime: nodejs22.x
+      Handler: index.handler
+      Role: !ImportValue
+        Fn::Sub: '${FoundationStackName}-LambdaPresignRoleArn'
+      Code:
+        S3Bucket: !ImportValue
+          Fn::Sub: '${FoundationStackName}-ArtifactsBucketName'
+        S3Key: !Ref PresignLambdaS3Key
+      Timeout: 30
+      MemorySize: 128
+      Environment:
+        Variables:
+          STAGING_BUCKET: !ImportValue
+            Fn::Sub: '${FoundationStackName}-StagingBucketName'
+          FILES_TABLE: !ImportValue
+            Fn::Sub: '${FoundationStackName}-FilesTableName'
+          PRESIGN_UPLOAD_EXPIRY_SECONDS: '120'
+
+  StatusFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: custom-file-upload-status
+      Runtime: nodejs22.x
+      Handler: index.handler
+      Role: !ImportValue
+        Fn::Sub: '${FoundationStackName}-LambdaStatusRoleArn'
+      Code:
+        S3Bucket: !ImportValue
+          Fn::Sub: '${FoundationStackName}-ArtifactsBucketName'
+        S3Key: !Ref StatusLambdaS3Key
+      Timeout: 30
+      MemorySize: 128
+      Environment:
+        Variables:
+          FILES_TABLE: !ImportValue
+            Fn::Sub: '${FoundationStackName}-FilesTableName'
+          CLEAN_BUCKET: !ImportValue
+            Fn::Sub: '${FoundationStackName}-CleanBucketName'
+          PRESIGN_DOWNLOAD_EXPIRY_SECONDS: '120'
+
+  # ============================================================
+  # API GATEWAY
+  # REST API with CORS support.
+  # POST /files    → PresignFunction
+  # GET /files/{fileId} → StatusFunction
+  # ============================================================
+
+  RestApi:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: custom-file-upload-api
+      Description: File upload pre-sign and status API
+      EndpointConfiguration:
+        Types:
+          - REGIONAL
+
+  # /files resource
+  FilesResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref RestApi
+      ParentId: !GetAtt RestApi.RootResourceId
+      PathPart: files
+
+  # POST /files
+  FilesPost:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref RestApi
+      ResourceId: !Ref FilesResource
+      HttpMethod: POST
+      AuthorizationType: NONE
+      ApiKeyRequired: true
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${PresignFunction.Arn}/invocations'
+
+  # OPTIONS /files (CORS preflight)
+  FilesOptions:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref RestApi
+      ResourceId: !Ref FilesResource
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: MOCK
+        IntegrationResponses:
+          - StatusCode: '200'
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Headers: "'Content-Type,X-Amz-Date,Authorization,x-api-key'"
+              method.response.header.Access-Control-Allow-Methods: "'POST,OPTIONS'"
+              method.response.header.Access-Control-Allow-Origin: "'*'"
+            ResponseTemplates:
+              application/json: ''
+        PassthroughBehavior: WHEN_NO_MATCH
+        RequestTemplates:
+          application/json: '{"statusCode": 200}'
+      MethodResponses:
+        - StatusCode: '200'
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Headers: true
+            method.response.header.Access-Control-Allow-Methods: true
+            method.response.header.Access-Control-Allow-Origin: true
+
+  # /files/{fileId} resource
+  FileIdResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref RestApi
+      ParentId: !Ref FilesResource
+      PathPart: '{fileId}'
+
+  # GET /files/{fileId}
+  FileIdGet:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref RestApi
+      ResourceId: !Ref FileIdResource
+      HttpMethod: GET
+      AuthorizationType: NONE
+      ApiKeyRequired: true
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${StatusFunction.Arn}/invocations'
+
+  # OPTIONS /files/{fileId} (CORS preflight)
+  FileIdOptions:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref RestApi
+      ResourceId: !Ref FileIdResource
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: MOCK
+        IntegrationResponses:
+          - StatusCode: '200'
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Headers: "'Content-Type,X-Amz-Date,Authorization,x-api-key'"
+              method.response.header.Access-Control-Allow-Methods: "'GET,OPTIONS'"
+              method.response.header.Access-Control-Allow-Origin: "'*'"
+            ResponseTemplates:
+              application/json: ''
+        PassthroughBehavior: WHEN_NO_MATCH
+        RequestTemplates:
+          application/json: '{"statusCode": 200}'
+      MethodResponses:
+        - StatusCode: '200'
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Headers: true
+            method.response.header.Access-Control-Allow-Methods: true
+            method.response.header.Access-Control-Allow-Origin: true
+
+  # Deployment — description change forces CF to create a new deployment when methods change
+  ApiDeployment:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn:
+      - FilesPost
+      - FilesOptions
+      - FileIdGet
+      - FileIdOptions
+    Properties:
+      RestApiId: !Ref RestApi
+      Description: 'API key auth v2'
+
+  ApiStage:
+    Type: AWS::ApiGateway::Stage
+    Properties:
+      RestApiId: !Ref RestApi
+      DeploymentId: !Ref ApiDeployment
+      StageName: prod
+      MethodSettings:
+        - ResourcePath: '/*'
+          HttpMethod: '*'
+          ThrottlingBurstLimit: 100
+          ThrottlingRateLimit: 50
+
+  # ============================================================
+  # GATEWAY RESPONSES — ensure CORS headers on all API GW errors
+  # (e.g. 403 when API key is missing/invalid, 429 throttle, 5xx)
+  # Without these, browser CORS enforcement blocks error responses.
+  # ============================================================
+
+  GatewayResponse4XX:
+    Type: AWS::ApiGateway::GatewayResponse
+    Properties:
+      RestApiId: !Ref RestApi
+      ResponseType: DEFAULT_4XX
+      ResponseParameters:
+        gatewayresponse.header.Access-Control-Allow-Origin: "'*'"
+        gatewayresponse.header.Access-Control-Allow-Headers: "'Content-Type,X-Amz-Date,Authorization,x-api-key'"
+
+  GatewayResponse5XX:
+    Type: AWS::ApiGateway::GatewayResponse
+    Properties:
+      RestApiId: !Ref RestApi
+      ResponseType: DEFAULT_5XX
+      ResponseParameters:
+        gatewayresponse.header.Access-Control-Allow-Origin: "'*'"
+        gatewayresponse.header.Access-Control-Allow-Headers: "'Content-Type,X-Amz-Date,Authorization,x-api-key'"
+
+  # ============================================================
+  # API KEY + USAGE PLAN
+  # ============================================================
+
+  ApiKey:
+    Type: AWS::ApiGateway::ApiKey
+    DependsOn: ApiStage
+    Properties:
+      Name: custom-file-upload-api-key
+      Description: Developer API key for custom file upload endpoints
+      Enabled: true
+
+  ApiUsagePlan:
+    Type: AWS::ApiGateway::UsagePlan
+    DependsOn: ApiStage
+    Properties:
+      UsagePlanName: custom-file-upload-usage-plan
+      ApiStages:
+        - ApiId: !Ref RestApi
+          Stage: !Ref ApiStage
+      Throttle:
+        BurstLimit: 100
+        RateLimit: 50
+
+  ApiUsagePlanKey:
+    Type: AWS::ApiGateway::UsagePlanKey
+    Properties:
+      KeyId: !Ref ApiKey
+      KeyType: API_KEY
+      UsagePlanId: !Ref ApiUsagePlan
+
+  # Lambda permissions for API Gateway invocation
+  PresignFunctionPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref PresignFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*/POST/files'
+
+  StatusFunctionPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref StatusFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*/GET/files/*'

@@ -1,0 +1,15 @@
+{
+  "name": "custom-file-upload-task-runner",
+  "version": "1.0.0",
+  "description": "Fargate task runner — polls clean/quarantine SQS queues and routes to Salesforce queue",
+  "type": "module",
+  "main": "index.mjs",
+  "scripts": {
+    "start": "node index.mjs"
+  },
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.0.0",
+    "@aws-sdk/client-sqs": "^3.0.0",
+    "@aws-sdk/lib-dynamodb": "^3.0.0"
+  }
+}

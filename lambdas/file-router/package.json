@@ -1,0 +1,7 @@
+{
+  "name": "custom-file-upload-lambda-file-router",
+  "version": "1.0.0",
+  "description": "Lambda: route uploaded files from staging to quarantine or clean S3 bucket",
+  "type": "module",
+  "main": "index.mjs"
+}

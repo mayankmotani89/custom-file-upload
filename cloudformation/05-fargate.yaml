@@ -1,0 +1,313 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Custom File Upload - Phase 5: ECR, ECS Cluster, Fargate Services + Auto Scaling'
+
+Parameters:
+  FoundationStackName:
+    Type: String
+    Default: custom-file-upload-foundation
+  TaskRunnerImageUri:
+    Type: String
+    Description: Full ECR image URI for the task-runner (e.g. 123456789.dkr.ecr.ap-southeast-2.amazonaws.com/custom-file-upload-task-runner:latest)
+  SalesforceUploaderImageUri:
+    Type: String
+    Description: Full ECR image URI for the salesforce-uploader
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC ID for Fargate tasks (use default VPC)
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: Comma-separated subnet IDs for Fargate tasks (use default VPC subnets)
+
+Outputs:
+  EcsClusterName:
+    Value: !Ref EcsCluster
+    Export:
+      Name: !Sub '${AWS::StackName}-EcsClusterName'
+  TaskRunnerEcrRepoUri:
+    Value: !GetAtt TaskRunnerEcrRepo.RepositoryUri
+    Export:
+      Name: !Sub '${AWS::StackName}-TaskRunnerEcrRepoUri'
+  SalesforceUploaderEcrRepoUri:
+    Value: !GetAtt SalesforceUploaderEcrRepo.RepositoryUri
+    Export:
+      Name: !Sub '${AWS::StackName}-SalesforceUploaderEcrRepoUri'
+
+Resources:
+
+  # ============================================================
+  # ECR REPOSITORIES
+  # ============================================================
+
+  TaskRunnerEcrRepo:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: custom-file-upload-task-runner
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {
+            "rules": [{
+              "rulePriority": 1,
+              "description": "Keep last 5 images",
+              "selection": {
+                "tagStatus": "any",
+                "countType": "imageCountMoreThan",
+                "countNumber": 5
+              },
+              "action": { "type": "expire" }
+            }]
+          }
+
+  SalesforceUploaderEcrRepo:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: custom-file-upload-salesforce-uploader
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {
+            "rules": [{
+              "rulePriority": 1,
+              "description": "Keep last 5 images",
+              "selection": {
+                "tagStatus": "any",
+                "countType": "imageCountMoreThan",
+                "countNumber": 5
+              },
+              "action": { "type": "expire" }
+            }]
+          }
+
+  # ============================================================
+  # ECS CLUSTER
+  # ============================================================
+
+  EcsCluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: custom-file-upload-cluster
+      ClusterSettings:
+        - Name: containerInsights
+          Value: enabled
+
+  # ============================================================
+  # CLOUDWATCH LOG GROUPS
+  # ============================================================
+
+  TaskRunnerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /ecs/custom-file-upload-task-runner
+      RetentionInDays: 14
+
+  SalesforceUploaderLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /ecs/custom-file-upload-salesforce-uploader
+      RetentionInDays: 14
+
+  # ============================================================
+  # SECURITY GROUP (no inbound, controlled outbound for AWS APIs)
+  # ============================================================
+
+  FargateSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: custom-file-upload-fargate-sg
+      GroupDescription: Security group for Fargate tasks - no inbound, HTTPS outbound to AWS services
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+          Description: HTTPS to AWS service endpoints (SQS, DynamoDB, S3, ECR)
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+          Description: HTTP (for ECR token endpoint on some regions)
+
+  # ============================================================
+  # TASK DEFINITIONS
+  # ============================================================
+
+  TaskRunnerTaskDef:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: custom-file-upload-task-runner
+      Cpu: '256'
+      Memory: '512'
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - FARGATE
+      ExecutionRoleArn: !ImportValue
+        Fn::Sub: '${FoundationStackName}-EcsExecutionRoleArn'
+      TaskRoleArn: !ImportValue
+        Fn::Sub: '${FoundationStackName}-EcsTaskRunnerRoleArn'
+      ContainerDefinitions:
+        - Name: task-runner
+          Image: !Ref TaskRunnerImageUri
+          Essential: true
+          Environment:
+            - Name: AWS_REGION
+              Value: !Ref 'AWS::Region'
+            - Name: CLEAN_QUEUE_URL
+              Value: !ImportValue
+                Fn::Sub: '${FoundationStackName}-CleanQueueUrl'
+            - Name: QUARANTINE_QUEUE_URL
+              Value: !ImportValue
+                Fn::Sub: '${FoundationStackName}-QuarantineQueueUrl'
+            - Name: SALESFORCE_QUEUE_URL
+              Value: !ImportValue
+                Fn::Sub: '${FoundationStackName}-SalesforceQueueUrl'
+            - Name: FILES_TABLE
+              Value: !ImportValue
+                Fn::Sub: '${FoundationStackName}-FilesTableName'
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: /ecs/custom-file-upload-task-runner
+              awslogs-region: !Ref 'AWS::Region'
+              awslogs-stream-prefix: task-runner
+
+  SalesforceUploaderTaskDef:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: custom-file-upload-salesforce-uploader
+      Cpu: '256'
+      Memory: '512'
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - FARGATE
+      ExecutionRoleArn: !ImportValue
+        Fn::Sub: '${FoundationStackName}-EcsExecutionRoleArn'
+      TaskRoleArn: !ImportValue
+        Fn::Sub: '${FoundationStackName}-EcsSalesforceUploaderRoleArn'
+      ContainerDefinitions:
+        - Name: salesforce-uploader
+          Image: !Ref SalesforceUploaderImageUri
+          Essential: true
+          Environment:
+            - Name: AWS_REGION
+              Value: !Ref 'AWS::Region'
+            - Name: SALESFORCE_QUEUE_URL
+              Value: !ImportValue
+                Fn::Sub: '${FoundationStackName}-SalesforceQueueUrl'
+            - Name: CLEAN_BUCKET
+              Value: !ImportValue
+                Fn::Sub: '${FoundationStackName}-CleanBucketName'
+            - Name: SALESFORCE_BUCKET
+              Value: !ImportValue
+                Fn::Sub: '${FoundationStackName}-SalesforceBucketName'
+            - Name: FILES_TABLE
+              Value: !ImportValue
+                Fn::Sub: '${FoundationStackName}-FilesTableName'
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: /ecs/custom-file-upload-salesforce-uploader
+              awslogs-region: !Ref 'AWS::Region'
+              awslogs-stream-prefix: salesforce-uploader
+
+  # ============================================================
+  # ECS SERVICES
+  # ============================================================
+
+  TaskRunnerService:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: custom-file-upload-task-runner
+      Cluster: !Ref EcsCluster
+      TaskDefinition: !Ref TaskRunnerTaskDef
+      LaunchType: FARGATE
+      DesiredCount: 1
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          Subnets: !Ref SubnetIds
+          SecurityGroups:
+            - !Ref FargateSecurityGroup
+          AssignPublicIp: ENABLED  # Required for public subnet without NAT gateway
+
+  SalesforceUploaderService:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: custom-file-upload-salesforce-uploader
+      Cluster: !Ref EcsCluster
+      TaskDefinition: !Ref SalesforceUploaderTaskDef
+      LaunchType: FARGATE
+      DesiredCount: 1
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          Subnets: !Ref SubnetIds
+          SecurityGroups:
+            - !Ref FargateSecurityGroup
+          AssignPublicIp: ENABLED
+
+  # ============================================================
+  # APPLICATION AUTO SCALING
+  # Scale both services based on SQS queue depth.
+  # Target: 1 task per message in flight (max 50 tasks).
+  # ============================================================
+
+  # --- Task Runner auto-scaling ---
+  TaskRunnerScalableTarget:
+    Type: AWS::ApplicationAutoScaling::ScalableTarget
+    DependsOn: TaskRunnerService
+    Properties:
+      MinCapacity: 1
+      MaxCapacity: 5
+      ResourceId: !Sub 'service/${EcsCluster}/${TaskRunnerService.Name}'
+      ScalableDimension: ecs:service:DesiredCount
+      ServiceNamespace: ecs
+      RoleARN: !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-service-role/ecs.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_ECSService'
+
+  TaskRunnerScalingPolicyClean:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName: custom-file-upload-task-runner-scale-clean
+      PolicyType: TargetTrackingScaling
+      ScalingTargetId: !Ref TaskRunnerScalableTarget
+      TargetTrackingScalingPolicyConfiguration:
+        TargetValue: 1.0
+        ScaleOutCooldown: 30
+        ScaleInCooldown: 60
+        CustomizedMetricSpecification:
+          MetricName: ApproximateNumberOfMessagesVisible
+          Namespace: AWS/SQS
+          Dimensions:
+            - Name: QueueName
+              Value: custom-file-upload-clean-queue
+          Statistic: Maximum
+
+  # --- Salesforce Uploader auto-scaling ---
+  SalesforceUploaderScalableTarget:
+    Type: AWS::ApplicationAutoScaling::ScalableTarget
+    DependsOn: SalesforceUploaderService
+    Properties:
+      MinCapacity: 1
+      MaxCapacity: 5
+      ResourceId: !Sub 'service/${EcsCluster}/${SalesforceUploaderService.Name}'
+      ScalableDimension: ecs:service:DesiredCount
+      ServiceNamespace: ecs
+      RoleARN: !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-service-role/ecs.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_ECSService'
+
+  SalesforceUploaderScalingPolicy:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName: custom-file-upload-salesforce-uploader-scale
+      PolicyType: TargetTrackingScaling
+      ScalingTargetId: !Ref SalesforceUploaderScalableTarget
+      TargetTrackingScalingPolicyConfiguration:
+        TargetValue: 1.0
+        ScaleOutCooldown: 30
+        ScaleInCooldown: 60
+        CustomizedMetricSpecification:
+          MetricName: ApproximateNumberOfMessagesVisible
+          Namespace: AWS/SQS
+          Dimensions:
+            - Name: QueueName
+              Value: custom-file-upload-salesforce-queue
+          Statistic: Maximum

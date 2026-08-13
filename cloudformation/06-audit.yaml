@@ -1,0 +1,46 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Custom File Upload - Phase 6: Audit Logger Lambda + DynamoDB Streams event source mapping'
+
+Parameters:
+  FoundationStackName:
+    Type: String
+    Default: custom-file-upload-foundation
+  AuditLoggerLambdaS3Key:
+    Type: String
+
+# NOTE: The audit S3 bucket lifecycle policy is configured in 01-foundation.yaml
+# (AuditBucket LifecycleConfiguration). Change the expiration days there to adjust retention.
+
+Resources:
+
+  AuditLoggerFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: custom-file-upload-audit-logger
+      Runtime: nodejs22.x
+      Handler: index.handler
+      Role: !ImportValue
+        Fn::Sub: '${FoundationStackName}-LambdaAuditRoleArn'
+      Code:
+        S3Bucket: !ImportValue
+          Fn::Sub: '${FoundationStackName}-ArtifactsBucketName'
+        S3Key: !Ref AuditLoggerLambdaS3Key
+      Timeout: 60
+      MemorySize: 256
+      Environment:
+        Variables:
+          AUDIT_BUCKET: !ImportValue
+            Fn::Sub: '${FoundationStackName}-AuditBucketName'
+
+  # DynamoDB Stream → Lambda event source mapping
+  # BisectBatchOnFunctionError: on error, split the batch and retry each half independently
+  AuditLoggerEventSourceMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: !ImportValue
+        Fn::Sub: '${FoundationStackName}-FilesTableStreamArn'
+      FunctionName: !Ref AuditLoggerFunction
+      StartingPosition: TRIM_HORIZON
+      BatchSize: 10
+      BisectBatchOnFunctionError: true
+      MaximumRetryAttempts: 2
