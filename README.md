@@ -79,15 +79,19 @@ Write-Host $env:API_URL          # API Gateway invoke URL
 ```powershell
 . .\scripts\config.ps1
 
+$headers = @{ 'x-api-key' = $env:API_KEY }
+
 $r = Invoke-RestMethod -Uri "$env:API_URL/files" -Method POST `
-    -ContentType 'application/json' `
+    -ContentType 'application/json' -Headers $headers `
     -Body '{"fileName":"test.pdf","contentType":"application/pdf","fileSize":1024}'
 
 Write-Host "fileId: $($r.fileId)"
 
 # Poll status
-Invoke-RestMethod -Uri "$env:API_URL/files/$($r.fileId)" | ConvertTo-Json
+Invoke-RestMethod -Uri "$env:API_URL/files/$($r.fileId)" -Headers $headers | ConvertTo-Json
 ```
+
+All API requests require an `x-api-key` header. The key value is written to `scripts\config.ps1` by `02-deploy-api.ps1` and is available as `$env:API_KEY` after loading config.
 
 ### Audit logs
 
@@ -155,16 +159,39 @@ The DynamoDB table has `DeletionPolicy: Retain` — delete it manually if needed
 aws dynamodb delete-table --table-name custom-file-upload-files --region ap-southeast-2
 ```
 
-## Cost notes (ap-southeast-2)
+## Cost management (ap-southeast-2)
 
-- **S3**: ~$0.025/GB. The staging bucket has a 1-day expiry on objects.
-- **DynamoDB**: Pay-per-request; effectively zero at POC scale.
-- **Lambda**: Free tier covers ~1M invocations/month.
-- **Fargate**: ~$0.01/hour per task at 0.25 vCPU / 0.5 GB. Minimum 1 task per service = ~$0.20/day.
-- **SQS**: First 1M requests/month free.
+### Standing costs while idle
 
-To minimise Fargate cost during idle periods, scale services to 0 manually:
-```bash
-aws ecs update-service --cluster custom-file-upload-cluster \
-  --service custom-file-upload-task-runner --desired-count 0 --region ap-southeast-2
+| Resource | Cost | Notes |
+|---|---|---|
+| **Fargate** (2 tasks) | ~$0.65/day (~$20/month) | Only running cost when idle |
+| DynamoDB | $0 | Pay-per-request; zero with no traffic |
+| Lambda | $0 | Pay-per-invocation only |
+| S3, SQS, API Gateway | $0 | Pay-per-use only |
+| CloudFront | $0 | Pay-per-request only |
+| ECR (2 images) | ~$0.03/month | ~260 MB stored |
+
+The two Fargate services (`task-runner`, `salesforce-uploader`) are the only resources that bill continuously — they poll SQS queues even when no files are being uploaded.
+
+### Pause and resume Fargate
+
+Scale both services to 0 when not in use:
+```powershell
+.\scripts\pause.ps1     # stops both tasks immediately (~$0.65/day saved)
 ```
+
+Bring them back before a test session:
+```powershell
+.\scripts\resume.ps1    # tasks ready in ~30 seconds
+```
+
+> **While paused:** The frontend, API, and status polling all continue to work. Uploaded files queue in SQS and are processed automatically once you resume.
+
+### What was configured at deploy time to keep costs low
+
+- **DynamoDB** — `PAY_PER_REQUEST` billing; no provisioned capacity charges
+- **Fargate auto-scaling** — min 1, max 5 (capped for POC; default AWS max is 50+)
+- **CloudWatch log retention** — Lambda log groups: 7 days; ECS log groups: 14 days
+- **S3 staging bucket** — 1-day expiry on objects (cleans up incomplete uploads)
+- **Audit bucket** — 1-day expiry in POC (change to 30-day Glacier transition for production)
