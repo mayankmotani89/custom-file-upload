@@ -50,12 +50,24 @@ aws cloudformation deploy \
     PresignLambdaS3Key="$PRESIGN_S3_KEY" \
     StatusLambdaS3Key="$STATUS_S3_KEY"
 
-echo ""
-echo "Fetching API URL..."
+echo "Fetching API URL and API key..."
 API_URL=$(aws cloudformation describe-stacks \
   --stack-name "$STACK_NAME" \
   --region "$REGION" \
   --query "Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue" \
+  --output text)
+
+API_KEY_ID=$(aws cloudformation describe-stacks \
+  --stack-name "$STACK_NAME" \
+  --region "$REGION" \
+  --query "Stacks[0].Outputs[?OutputKey=='ApiKeyId'].OutputValue" \
+  --output text)
+
+API_KEY=$(aws apigateway get-api-key \
+  --api-key "$API_KEY_ID" \
+  --include-value \
+  --region "$REGION" \
+  --query 'value' \
   --output text)
 
 # Append to config
@@ -63,6 +75,10 @@ echo "" >> "$CONFIG_FILE"
 echo "# API (added by 02-deploy-api.sh)" >> "$CONFIG_FILE"
 echo "export API_STACK_NAME=\"$API_STACK_NAME\"" >> "$CONFIG_FILE"
 echo "export API_URL=\"$API_URL\"" >> "$CONFIG_FILE"
+echo "export API_KEY_ID=\"$API_KEY_ID\"" >> "$CONFIG_FILE"
+echo "export API_KEY=\"$API_KEY\"" >> "$CONFIG_FILE"
+
+echo "API Key ID: $API_KEY_ID"
 
 echo ""
 echo "=============================================="
@@ -74,6 +90,7 @@ echo ""
 echo "Testing POST /files ..."
 RESPONSE=$(curl -s -X POST "$API_URL/files" \
   -H 'Content-Type: application/json' \
+  -H "x-api-key: $API_KEY" \
   -d '{"fileName":"test-invoice.pdf","contentType":"application/pdf","fileSize":1024}')
 
 echo "Response: $RESPONSE"
@@ -82,7 +99,7 @@ FILE_ID=$(echo "$RESPONSE" | grep -o '"fileId":"[^"]*"' | cut -d'"' -f4 || true)
 if [ -n "$FILE_ID" ]; then
   echo ""
   echo "Testing GET /files/$FILE_ID ..."
-  curl -s "$API_URL/files/$FILE_ID" | cat
+  curl -s -H "x-api-key: $API_KEY" "$API_URL/files/$FILE_ID" | cat
   echo ""
   echo ""
   echo "Verifying DynamoDB record..."

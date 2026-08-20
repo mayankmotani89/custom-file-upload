@@ -16,7 +16,14 @@ Parameters:
     Description: VPC ID for Fargate tasks (use default VPC)
   SubnetIds:
     Type: List<AWS::EC2::Subnet::Id>
-    Description: Comma-separated subnet IDs for Fargate tasks (use default VPC subnets)
+    Description: Comma-separated subnet IDs for Fargate tasks
+  AssignPublicIp:
+    Type: String
+    Default: DISABLED
+    AllowedValues:
+      - ENABLED
+      - DISABLED
+    Description: Public IP for Fargate tasks (DISABLED for private subnets with VPC endpoints or NAT)
 
 Outputs:
   EcsClusterName:
@@ -229,7 +236,7 @@ Resources:
           Subnets: !Ref SubnetIds
           SecurityGroups:
             - !Ref FargateSecurityGroup
-          AssignPublicIp: ENABLED  # Required for public subnet without NAT gateway
+          AssignPublicIp: !Ref AssignPublicIp
 
   SalesforceUploaderService:
     Type: AWS::ECS::Service
@@ -244,7 +251,7 @@ Resources:
           Subnets: !Ref SubnetIds
           SecurityGroups:
             - !Ref FargateSecurityGroup
-          AssignPublicIp: ENABLED
+          AssignPublicIp: !Ref AssignPublicIp
 
   # ============================================================
   # APPLICATION AUTO SCALING

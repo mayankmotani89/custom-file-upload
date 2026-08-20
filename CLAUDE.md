@@ -4,6 +4,16 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Build & Deploy Commands
 
+**Single-script dev deploy (Linux/macOS/WSL — cx-dev-vpc):**
+```bash
+bash scripts/deploy-dev.sh              # all 6 phases
+bash scripts/deploy-dev.sh 1 3          # phases 1–3 only
+```
+
+VPC settings live in `scripts/deploy-config.env` (default: `cx-dev-vpc` / `vpc-015eea101191eeeba`).
+
+**Version tags:** `v1.0.0` = pre-VPC backup; see `VERSION` for current release.
+
 **Windows (PowerShell) — primary:**
 ```powershell
 # One-time: allow local scripts to run
