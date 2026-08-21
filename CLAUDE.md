@@ -95,7 +95,7 @@ PK: `fileId` (UUID). Status values: `pending_upload → uploaded → processing 
 - **Pre-signed URLs** scoped to `{fileId}/{fileName}` key, 15-minute expiry. The staging S3 key embeds the fileId so file-router can look up the DynamoDB record without a GSI.
 - **S3 → SQS notifications** (quarantine + clean buckets → their queues) are set in the foundation template, using `DependsOn` on `QueuePolicy` to avoid the race condition where S3 tries to validate the notification before the queue policy is applied.
 - **File router S3 notification** (staging bucket → Lambda) is set via a CloudFormation custom resource in `04-file-router.yaml` because the staging bucket is created in a separate stack, so its `NotificationConfiguration` cannot be updated by CloudFormation directly.
-- **Fargate networking**: default VPC, public subnets, `AssignPublicIp: ENABLED`. No NAT gateway. Security group: HTTPS egress only, no inbound.
+- **Fargate networking**: cx-dev-vpc private subnets (`subnet-0afd80a8b60bc2ebd`, `subnet-0fd91ac76e28660a3`), `AssignPublicIp: DISABLED`. Security group: HTTPS egress only, no inbound. AWS API access via VPC endpoints or NAT within the shared VPC.
 - **No VPC endpoints** configured — all AWS service calls go over the public internet via HTTPS.
 - **Audit lifecycle**: POC uses 1-day expiration. Production: change to `Transitions: Days: 30, StorageClass: GLACIER` in `06-audit.yaml`.
 

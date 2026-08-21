@@ -50,8 +50,7 @@ if ! aws sts get-caller-identity --query Account --output text >/dev/null 2>&1; 
   exit 1
 fi
 
-ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
-echo "AWS Account: $ACCOUNT"
+echo "AWS credentials verified."
 echo ""
 
 # Verify target VPC exists before starting
