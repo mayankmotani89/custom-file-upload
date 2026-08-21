@@ -13,9 +13,9 @@ echo "=============================================="
 echo "Phase 1: Deploying Foundation Stack"
 echo "=============================================="
 
-# Validate AWS credentials
+# Validate AWS credentials (account ID kept internal — not printed)
 ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
-echo "AWS Account: $ACCOUNT_ID | Region: $REGION"
+echo "AWS credentials verified | Region: $REGION"
 
 # Deploy CloudFormation stack
 echo ""

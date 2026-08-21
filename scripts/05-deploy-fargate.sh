@@ -1,12 +1,22 @@
 #!/usr/bin/env bash
 # Phase 5: Build Docker images, push to ECR, deploy ECS services + auto-scaling
+# Fargate tasks are placed in the VPC configured in deploy-config.env (cx-dev-vpc).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(dirname "$SCRIPT_DIR")"
 CONFIG_FILE="$SCRIPT_DIR/config.env"
+DEPLOY_CONFIG="$SCRIPT_DIR/deploy-config.env"
+
+# Load dev VPC defaults (may be overridden by config.env written during phase 1)
+if [ -f "$DEPLOY_CONFIG" ]; then
+  # shellcheck disable=SC1090
+  source "$DEPLOY_CONFIG"
+fi
 
 source "$CONFIG_FILE"
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/lib/vpc-lookup.sh"
 
 STACK_NAME="custom-file-upload-fargate"
 ECR_REGISTRY="$ACCOUNT_ID.dkr.ecr.$REGION.amazonaws.com"
@@ -19,48 +29,28 @@ echo ""
 echo "ECR Registry: $ECR_REGISTRY"
 echo "Image tag: $TAG"
 
-# ---- Ensure ECR repos exist (created by this CloudFormation stack) -----
-# We do a pre-check deploy of just the ECR repos before building images
+# Resolve VPC / subnet / public IP settings
 echo ""
-echo "Step 1: Creating ECR repositories..."
+echo "Step 1: Resolving Fargate VPC networking..."
+resolve_fargate_networking
+VPC_ID="$FARGATE_VPC_ID"
+SUBNET_IDS="$FARGATE_SUBNET_IDS"
+ASSIGN_PUBLIC_IP="$FARGATE_ASSIGN_PUBLIC_IP"
 
-# Get default VPC and subnets for Fargate networking
-echo "Looking up default VPC..."
-DEFAULT_VPC=$(aws ec2 describe-vpcs \
-  --filters Name=isDefault,Values=true \
-  --region "$REGION" \
-  --query 'Vpcs[0].VpcId' \
-  --output text)
-
-if [ -z "$DEFAULT_VPC" ] || [ "$DEFAULT_VPC" = "None" ]; then
-  echo "ERROR: No default VPC found in $REGION"
-  echo "Create a default VPC with: aws ec2 create-default-vpc --region $REGION"
-  exit 1
-fi
-
-echo "Default VPC: $DEFAULT_VPC"
-
-SUBNET_IDS=$(aws ec2 describe-subnets \
-  --filters "Name=vpc-id,Values=$DEFAULT_VPC" \
-  --region "$REGION" \
-  --query 'Subnets[*].SubnetId' \
-  --output text | tr '\t' ',')
-
-echo "Subnets: $SUBNET_IDS"
+echo "  VPC:              $VPC_ID"
+echo "  Subnets:          $SUBNET_IDS"
+echo "  AssignPublicIp:   $ASSIGN_PUBLIC_IP"
 
 # Deploy CloudFormation stack first (creates ECR repos and ECS cluster)
-# Use placeholder image URIs for first deploy; update after image push
 echo ""
 echo "Step 2: Deploying CloudFormation stack (ECR + ECS skeleton): $STACK_NAME ..."
 
-# Check if stack exists — if not, do initial deploy without image params
 STACK_STATUS=$(aws cloudformation describe-stacks \
   --stack-name "$STACK_NAME" --region "$REGION" \
   --query 'Stacks[0].StackStatus' --output text 2>/dev/null || echo "DOES_NOT_EXIST")
 
 if [ "$STACK_STATUS" = "DOES_NOT_EXIST" ]; then
   echo "Initial deploy — using placeholder image URIs..."
-  # Use a public nginx image as placeholder so the stack can be created
   PLACEHOLDER="public.ecr.aws/nginx/nginx:stable-alpine"
   aws cloudformation deploy \
     --template-file "$ROOT_DIR/cloudformation/05-fargate.yaml" \
@@ -71,8 +61,9 @@ if [ "$STACK_STATUS" = "DOES_NOT_EXIST" ]; then
       FoundationStackName="$FOUNDATION_STACK_NAME" \
       TaskRunnerImageUri="$PLACEHOLDER" \
       SalesforceUploaderImageUri="$PLACEHOLDER" \
-      VpcId="$DEFAULT_VPC" \
-      SubnetIds="$SUBNET_IDS"
+      VpcId="$VPC_ID" \
+      SubnetIds="$SUBNET_IDS" \
+      AssignPublicIp="$ASSIGN_PUBLIC_IP"
 fi
 
 TASK_RUNNER_REPO=$(aws cloudformation describe-stacks \
@@ -88,13 +79,11 @@ SALESFORCE_UPLOADER_REPO=$(aws cloudformation describe-stacks \
 echo "Task Runner ECR: $TASK_RUNNER_REPO"
 echo "Salesforce Uploader ECR: $SALESFORCE_UPLOADER_REPO"
 
-# ---- Authenticate Docker to ECR ----
 echo ""
 echo "Step 3: Authenticating Docker to ECR..."
 aws ecr get-login-password --region "$REGION" | \
   docker login --username AWS --password-stdin "$ECR_REGISTRY"
 
-# ---- Build and push task-runner ----
 echo ""
 echo "Step 4: Building task-runner image..."
 docker build -t "custom-file-upload-task-runner:$TAG" \
@@ -104,7 +93,6 @@ docker tag "custom-file-upload-task-runner:$TAG" "$TASK_RUNNER_REPO:$TAG"
 echo "Pushing task-runner to ECR..."
 docker push "$TASK_RUNNER_REPO:$TAG"
 
-# ---- Build and push salesforce-uploader ----
 echo ""
 echo "Step 5: Building salesforce-uploader image..."
 docker build -t "custom-file-upload-salesforce-uploader:$TAG" \
@@ -114,7 +102,6 @@ docker tag "custom-file-upload-salesforce-uploader:$TAG" "$SALESFORCE_UPLOADER_R
 echo "Pushing salesforce-uploader to ECR..."
 docker push "$SALESFORCE_UPLOADER_REPO:$TAG"
 
-# ---- Update CloudFormation with real image URIs ----
 echo ""
 echo "Step 6: Updating CloudFormation stack with production images..."
 aws cloudformation deploy \
@@ -127,15 +114,22 @@ aws cloudformation deploy \
     FoundationStackName="$FOUNDATION_STACK_NAME" \
     TaskRunnerImageUri="$TASK_RUNNER_REPO:$TAG" \
     SalesforceUploaderImageUri="$SALESFORCE_UPLOADER_REPO:$TAG" \
-    VpcId="$DEFAULT_VPC" \
-    SubnetIds="$SUBNET_IDS"
+    VpcId="$VPC_ID" \
+    SubnetIds="$SUBNET_IDS" \
+    AssignPublicIp="$ASSIGN_PUBLIC_IP"
 
-# Append to config
+# Append to config (remove prior fargate block if re-deploying)
+grep -v '^# Fargate\|^export FARGATE_\|^export DEPLOY_VPC\|^export TASK_RUNNER\|^export SALESFORCE_UPLOADER' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp" 2>/dev/null || cp "$CONFIG_FILE" "${CONFIG_FILE}.tmp"
+mv "${CONFIG_FILE}.tmp" "$CONFIG_FILE"
+
 cat >> "$CONFIG_FILE" <<EOF
 
 # Fargate (added by 05-deploy-fargate.sh)
 export FARGATE_STACK_NAME="$STACK_NAME"
-export DEFAULT_VPC="$DEFAULT_VPC"
+export DEPLOY_VPC_ID="$VPC_ID"
+export DEPLOY_VPC_NAME="${DEPLOY_VPC_NAME:-cx-dev-vpc}"
+export FARGATE_SUBNET_IDS="$SUBNET_IDS"
+export FARGATE_ASSIGN_PUBLIC_IP="$ASSIGN_PUBLIC_IP"
 export TASK_RUNNER_REPO="$TASK_RUNNER_REPO"
 export SALESFORCE_UPLOADER_REPO="$SALESFORCE_UPLOADER_REPO"
 EOF
@@ -166,4 +160,5 @@ echo ""
 echo "=============================================="
 echo "Phase 5 COMPLETE"
 echo "ECS Cluster: $ECS_CLUSTER"
+echo "VPC: $VPC_ID | Subnets: $SUBNET_IDS"
 echo "=============================================="

@@ -97,27 +97,54 @@ function Deploy-CfnStack {
     }
 }
 
-# Look up default VPC and subnets
+# Load dev VPC configuration
+$DeployConfig = Join-Path $ScriptDir 'deploy-config.ps1'
+if (Test-Path $DeployConfig) { . $DeployConfig }
+
+# Resolve Fargate VPC networking (cx-dev-vpc)
 Write-Host ""
-Write-Host "Step 1: Looking up default VPC..."
-$DefaultVpc = aws ec2 describe-vpcs `
-    --filters Name=isDefault,Values=true `
-    --region $env:REGION `
-    --query 'Vpcs[0].VpcId' `
-    --output text
+Write-Host "Step 1: Resolving Fargate VPC networking..."
+$VpcId = if ($env:DEPLOY_VPC_ID) { $env:DEPLOY_VPC_ID } else { 'vpc-015eea101191eeeba' }
+$VpcName = if ($env:DEPLOY_VPC_NAME) { $env:DEPLOY_VPC_NAME } else { 'cx-dev-vpc' }
 
-if (-not $DefaultVpc -or $DefaultVpc -eq 'None') {
-    throw "No default VPC found in $($env:REGION). Create one with: aws ec2 create-default-vpc --region $($env:REGION)"
+$VpcInfo = aws ec2 describe-vpcs --vpc-ids $VpcId --region $env:REGION --output json | ConvertFrom-Json
+if (-not $VpcInfo.Vpcs) { throw "VPC not found: $VpcId" }
+$ActualName = ($VpcInfo.Vpcs[0].Tags | Where-Object { $_.Key -eq 'Name' }).Value
+Write-Host "VPC: $VpcId (Name: $ActualName, expected: $VpcName)"
+
+if ($env:DEPLOY_SUBNET_IDS) {
+    $SubnetIds = $env:DEPLOY_SUBNET_IDS
+} else {
+    $PrivateSubnets = aws ec2 describe-subnets `
+        --filters "Name=vpc-id,Values=$VpcId" `
+        --region $env:REGION `
+        --query 'Subnets[?MapPublicIpOnLaunch==`false`].SubnetId' `
+        --output text
+    if ($PrivateSubnets -and $PrivateSubnets -ne 'None') {
+        $SubnetIds = ($PrivateSubnets -split '\s+' | Where-Object { $_ }) -join ','
+    } else {
+        Write-Warning "No private subnets found — using all VPC subnets"
+        $SubnetIds = (aws ec2 describe-subnets `
+            --filters "Name=vpc-id,Values=$VpcId" `
+            --region $env:REGION `
+            --query 'Subnets[*].SubnetId' `
+            --output text) -replace '\s+', ','
+    }
 }
-Write-Host "Default VPC: $DefaultVpc"
 
-$SubnetList = aws ec2 describe-subnets `
-    --filters "Name=vpc-id,Values=$DefaultVpc" `
-    --region $env:REGION `
-    --query 'Subnets[*].SubnetId' `
-    --output text
-$SubnetIds = ($SubnetList -split '\s+' | Where-Object { $_ }) -join ','
+if ($env:DEPLOY_ASSIGN_PUBLIC_IP) {
+    $AssignPublicIp = $env:DEPLOY_ASSIGN_PUBLIC_IP
+} else {
+    $PublicCount = aws ec2 describe-subnets `
+        --subnet-ids ($SubnetIds -split ',') `
+        --region $env:REGION `
+        --query 'length(Subnets[?MapPublicIpOnLaunch==`true`])' `
+        --output text
+    $AssignPublicIp = if ([int]$PublicCount -eq 0) { 'DISABLED' } else { 'ENABLED' }
+}
+
 Write-Host "Subnets: $SubnetIds"
+Write-Host "AssignPublicIp: $AssignPublicIp"
 
 $TemplateBody = Get-Content "$RootDir\cloudformation\05-fargate.yaml" -Raw
 
@@ -138,8 +165,9 @@ if ($IsNewStack) {
         FoundationStackName        = $env:FOUNDATION_STACK_NAME
         TaskRunnerImageUri         = $Placeholder
         SalesforceUploaderImageUri = $Placeholder
-        VpcId                      = $DefaultVpc
+        VpcId                      = $VpcId
         SubnetIds                  = $SubnetIds
+        AssignPublicIp             = $AssignPublicIp
     }
     Deploy-CfnStack -StackName $StackName -TemplateBody $TemplateBody -ChangeSetType CREATE -ParamsJson $InitParams
 } else {
@@ -195,8 +223,9 @@ $UpdateParams = Build-CfnParams @{
     FoundationStackName        = $env:FOUNDATION_STACK_NAME
     TaskRunnerImageUri         = "${TaskRunnerRepo}:$Tag"
     SalesforceUploaderImageUri = "${SalesforceUploaderRepo}:$Tag"
-    VpcId                      = $DefaultVpc
+    VpcId                      = $VpcId
     SubnetIds                  = $SubnetIds
+    AssignPublicIp             = $AssignPublicIp
 }
 Deploy-CfnStack -StackName $StackName -TemplateBody $TemplateBody -ChangeSetType UPDATE -ParamsJson $UpdateParams
 
@@ -204,7 +233,10 @@ Deploy-CfnStack -StackName $StackName -TemplateBody $TemplateBody -ChangeSetType
 Add-Content -Path $ConfigFile -Encoding UTF8 -Value ""
 Add-Content -Path $ConfigFile -Encoding UTF8 -Value "# Fargate (added by 05-deploy-fargate.ps1)"
 Add-Content -Path $ConfigFile -Encoding UTF8 -Value "`$env:FARGATE_STACK_NAME         = '$StackName'"
-Add-Content -Path $ConfigFile -Encoding UTF8 -Value "`$env:DEFAULT_VPC                = '$DefaultVpc'"
+Add-Content -Path $ConfigFile -Encoding UTF8 -Value "`$env:DEPLOY_VPC_ID              = '$VpcId'"
+Add-Content -Path $ConfigFile -Encoding UTF8 -Value "`$env:DEPLOY_VPC_NAME            = '$VpcName'"
+Add-Content -Path $ConfigFile -Encoding UTF8 -Value "`$env:FARGATE_SUBNET_IDS         = '$SubnetIds'"
+Add-Content -Path $ConfigFile -Encoding UTF8 -Value "`$env:FARGATE_ASSIGN_PUBLIC_IP   = '$AssignPublicIp'"
 Add-Content -Path $ConfigFile -Encoding UTF8 -Value "`$env:TASK_RUNNER_REPO           = '$TaskRunnerRepo'"
 Add-Content -Path $ConfigFile -Encoding UTF8 -Value "`$env:SALESFORCE_UPLOADER_REPO   = '$SalesforceUploaderRepo'"
 

@@ -50,6 +50,7 @@ echo ""
 echo "Test 1: Upload clean file (should route to clean bucket)..."
 RESPONSE=$(curl -s -X POST "$API_URL/files" \
   -H 'Content-Type: application/json' \
+  -H "x-api-key: ${API_KEY:-}" \
   -d '{"fileName":"invoice-2024.pdf","contentType":"application/pdf","fileSize":2048}')
 
 CLEAN_FILE_ID=$(echo "$RESPONSE" | grep -o '"fileId":"[^"]*"' | cut -d'"' -f4 || true)
@@ -80,6 +81,7 @@ echo ""
 echo "Test 2: Upload 'bad' file (should route to quarantine)..."
 BAD_RESPONSE=$(curl -s -X POST "$API_URL/files" \
   -H 'Content-Type: application/json' \
+  -H "x-api-key: ${API_KEY:-}" \
   -d '{"fileName":"bad-virus-scan.exe","contentType":"application/octet-stream","fileSize":512}')
 
 BAD_FILE_ID=$(echo "$BAD_RESPONSE" | grep -o '"fileId":"[^"]*"' | cut -d'"' -f4 || true)

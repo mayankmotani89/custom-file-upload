@@ -25,7 +25,7 @@ Write-Host "==============================================" -ForegroundColor Cya
 # Validate AWS credentials
 $AccountId = (aws sts get-caller-identity --query Account --output text)
 if (-not $AccountId) { throw "AWS credentials not configured. Run 'aws configure'." }
-Write-Host "AWS Account: $AccountId | Region: $Region"
+Write-Host "AWS credentials verified | Region: $Region"
 
 # Deploy CloudFormation stack
 Write-Host ""

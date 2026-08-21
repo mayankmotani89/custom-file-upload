@@ -69,13 +69,15 @@ API Gateway ──► Lambda presign ──► DynamoDB (status: pending_upload)
 
 | Bucket | Purpose | Versioning | Public |
 |---|---|---|---|
-| `custom-file-upload-staging-{accountId}` | Initial upload via pre-signed URL | No | No |
-| `custom-file-upload-quarantine-{accountId}` | Files flagged as threats | Yes | No |
-| `custom-file-upload-clean-{accountId}` | Safe files awaiting delivery | Yes | No |
-| `custom-file-upload-salesforce-{accountId}` | Mock Salesforce destination | Yes | No |
-| `custom-file-upload-audit-{accountId}` | Audit log archive (JSON) | Yes | No |
-| `custom-file-upload-frontend-{accountId}` | Static website | No | Yes (read) |
-| `custom-file-upload-artifacts-{accountId}` | Lambda deployment ZIPs | Yes | No |
+| `custom-file-upload-staging-*` | Initial upload via pre-signed URL | No | No |
+| `custom-file-upload-quarantine-*` | Files flagged as threats | Yes | No |
+| `custom-file-upload-clean-*` | Safe files awaiting delivery | Yes | No |
+| `custom-file-upload-salesforce-*` | Mock Salesforce destination | Yes | No |
+| `custom-file-upload-audit-*` | Audit log archive (JSON) | Yes | No |
+| `custom-file-upload-frontend-*` | Static website (CloudFront origin) | No | No (OAI) |
+| `custom-file-upload-artifacts-*` | Lambda deployment ZIPs | Yes | No |
+
+*Bucket suffix is internal to AWS — not exposed via CloudFront or API Gateway URLs.*
 
 ### DynamoDB Table: `custom-file-upload-files`
 
@@ -109,11 +111,83 @@ All queues: SSE-SQS encryption, 14-day retention, visibility timeout 300s, long-
 
 | Service | Queue polled | Min tasks | Max tasks | Scale metric |
 |---|---|---|---|---|
-| `custom-file-upload-task-runner` | clean + quarantine queues | 1 | 50 | `ApproximateNumberOfMessagesVisible` |
-| `custom-file-upload-salesforce-uploader` | salesforce queue | 1 | 50 | `ApproximateNumberOfMessagesVisible` |
+| `custom-file-upload-task-runner` | clean + quarantine queues | 1 | 5 | `ApproximateNumberOfMessagesVisible` |
+| `custom-file-upload-salesforce-uploader` | salesforce queue | 1 | 5 | `ApproximateNumberOfMessagesVisible` |
 
-Both: 256 CPU / 512 MB memory, `node:22-alpine`, FARGATE launch type, public subnet,
-no inbound traffic, HTTPS-only egress.
+Both: 256 CPU / 512 MB memory, `node:22-alpine`, FARGATE launch type, **private subnets in cx-dev-vpc**,
+`AssignPublicIp: DISABLED`, no inbound traffic, HTTPS-only egress to AWS services (via VPC endpoints or NAT).
+
+### VPC Networking (cx-dev-vpc)
+
+Fargate workers are placed in **private subnets only** — public subnets are not used for ECS tasks.
+
+| Subnet | ID | Type | Used by |
+|---|---|---|---|
+| cx-dev-priv-az1-subnet | `subnet-0afd80a8b60bc2ebd` | Private | Fargate (AZ1) |
+| cx-dev-priv-az3-subnet | `subnet-0fd91ac76e28660a3` | Private | Fargate (AZ3) |
+| cx-dev-pub-az1-subnet | `subnet-0ba185fb46251a951` | Public | — |
+| cx-dev-pub-az3-subnet | `subnet-068ea8c2ddfdb5fc0` | Public | — |
+| cx-dev-n2ws-az1-subnet | `subnet-0a0446c6711a67102` | — | — (not used) |
+
+```mermaid
+flowchart TB
+    subgraph Public["Public edge (no account ID in URLs)"]
+        Browser[Browser]
+        CF[CloudFront HTTPS]
+        APIGW[API Gateway HTTPS]
+    end
+
+    subgraph Regional["Regional services (not in VPC)"]
+        Presign[Lambda presign]
+        Status[Lambda status]
+        Router[Lambda file-router]
+        Audit[Lambda audit-logger]
+        DDB[(DynamoDB)]
+        SQS[SQS queues]
+        S3[S3 buckets]
+    end
+
+    subgraph VPC["cx-dev-vpc (vpc-015eea101191eeeba)"]
+        subgraph PrivateSubnets["Private subnets"]
+            TR[Fargate task-runner]
+            SF[Fargate salesforce-uploader]
+        end
+        VPCE[VPC endpoints / NAT]
+    end
+
+    Browser --> CF
+    Browser --> APIGW
+    CF --> S3
+    APIGW --> Presign
+    APIGW --> Status
+    Presign --> DDB
+    Presign --> S3
+    Status --> DDB
+    Router --> S3
+    Router --> DDB
+    S3 --> Router
+    S3 --> SQS
+    TR --> VPCE
+    SF --> VPCE
+    VPCE --> SQS
+    VPCE --> DDB
+    VPCE --> S3
+    SQS --> TR
+    SQS --> SF
+    TR --> SQS
+    SF --> S3
+    SF --> DDB
+    DDB --> Audit
+    Audit --> S3
+```
+
+**Public endpoints** exposed to users (no AWS account number in URLs):
+
+- CloudFront: `https://<distribution-id>.cloudfront.net`
+- API Gateway: `https://<api-id>.execute-api.ap-southeast-2.amazonaws.com/prod`
+
+Lambdas, DynamoDB, SQS, and S3 buckets are regional AWS services — not placed inside the VPC.
+Only Fargate task ENIs are created in cx-dev-vpc private subnets.
 
 ## Security
 
@@ -129,20 +203,22 @@ resource ARNs, not account-wide wildcards.
 
 ### S3 Bucket Security
 
-All buckets block public access at the bucket level. The frontend bucket has a bucket
-policy that grants `s3:GetObject` to `*` (required for static website hosting). All
-other buckets are completely private.
+All buckets block public access. The frontend is served via **CloudFront OAI** — the S3
+origin bucket is private. All other buckets are completely private.
 
 ### SQS Queue Security
 
-Queue policies restrict `sqs:SendMessage` to the corresponding S3 bucket ARN and
-account ID only. Queues use SSE-SQS encryption at rest.
+Queue policies restrict `sqs:SendMessage` to the corresponding S3 bucket ARN only.
+Queues use SSE-SQS encryption at rest.
 
-### No VPC Configuration
+### VPC Configuration
 
-Fargate tasks use the default VPC with public subnets and auto-assigned public IPs.
-All AWS service calls (SQS, DynamoDB, S3, ECR) go over HTTPS to public AWS endpoints.
-No NAT gateway is required. The security group allows only HTTPS egress (port 443).
+Fargate tasks run in **cx-dev-vpc** private subnets (`cx-dev-priv-az1-subnet`,
+`cx-dev-priv-az3-subnet`) with `AssignPublicIp: DISABLED`. AWS service calls
+(SQS, DynamoDB, S3, ECR, CloudWatch Logs) reach endpoints via **VPC endpoints or NAT**
+within the shared VPC. A dedicated security group allows HTTPS egress only; no inbound rules.
+
+See [VPC Networking](#vpc-networking-cx-dev-vpc) above for subnet layout.
 
 ## Scaling
 
@@ -156,7 +232,7 @@ For 50 concurrent uploads, the system will scale to up to 50 task-runner tasks a
 
 ## Audit Lifecycle
 
-Audit logs are written to `s3://custom-file-upload-audit-{accountId}/audit/{YYYY}/{MM}/{DD}/{fileId}-{ts}.json`.
+Audit logs are written to `s3://custom-file-upload-audit-*/audit/{YYYY}/{MM}/{DD}/{fileId}-{ts}.json`.
 
 **POC configuration**: 1-day expiration on audit logs (for testing the lifecycle mechanism).
 
